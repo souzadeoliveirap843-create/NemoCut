@@ -331,7 +331,7 @@ select{background:var(--bg2);border:1px solid var(--line);border-radius:8px;heig
     <header class="home-head">
       <div class="brand">
         <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffa43c"/><stop offset="1" stop-color="#ff4f6d"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg1)"/><path d="M9.5 23V9.5L22.5 23V9.5" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span>NemoCut</span><small style="font:600 11px var(--ff);color:var(--mut);background:var(--bg2);border-radius:99px;padding:3px 8px">v1.4</small>
+        <span>NemoCut</span><small style="font:600 11px var(--ff);color:var(--mut);background:var(--bg2);border-radius:99px;padding:3px 8px">v1.5</small>
       </div>
       <div class="hh-r"><div id="cloud-chip" class="chip mut"></div><button id="btn-settings" class="ibtn" aria-label="Configurações"><svg class="ic"><use href="#i-gear"/></svg></button></div>
     </header>
@@ -716,14 +716,14 @@ class Renderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = P.bg; ctx.fillRect(0, 0, this.W, this.H);
     const act = P.layers.filter(L => L.vis && t >= L.start - 1e-6 && t <= L.end + 1e-6);
-    const meta = act.filter(L => L.glass && L.glass.on && L.glass.metaOn && val(L, 'g:meta', t) > .5);
+    const meta = act.filter(L => L.glass && L.glass.metaOn && val(L, 'g:meta', t) > .5);
     const leader = meta[meta.length - 1];
     for (const L of act) {
-      if (L.glass && L.glass.on) {
-        if (meta.indexOf(L) >= 0) { if (L === leader) this.drawGlass(meta, leader, t, true); }
-        else this.drawGlass([L], L, t, false);
+      if (meta.indexOf(L) >= 0) {
+        if (L === leader) { if (leader.glass.on) this.drawGlass(meta, leader, t, true); else this.drawGoo(meta, leader, t); }
         continue;
       }
+      if (L.glass && L.glass.on) { this.drawGlass([L], L, t, false); continue; }
       this.drawLayer(L, t);
     }
   }
@@ -806,6 +806,14 @@ class Renderer {
     } else paintContent(m, L, t, this.rs, true);
   }
 
+  drawGoo(members, leader, t) {
+    const x = this.clear(this.lc);
+    for (const M of members) { x.globalAlpha = clamp(val(M, 'op', t) / 100, 0, 1); paintContent(x, M, t, this.rs, false); }
+    x.globalAlpha = 1;
+    if (this.glass && this.glass.ok) { this.glass.goo(this.cv, this.lc, val(leader, 'g:meta', t) / 100 * 70 * this.rs, this.ctx); return; }
+    const c = this.ctx; c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(this.lc, 0, 0);
+  }
+
   drawGlass(members, leader, t, meta) {
     const rs = this.rs, gp = n => val(leader, 'g:' + n, t);
     const m = this.clear(this.mc);
@@ -875,6 +883,20 @@ const GL_FINAL = '#version 300 es\nprecision highp float;\n' +
   ' c=mix(c,c*.86,uSpec*e*(1.-l1)*.35);\n' +
   ' o=vec4(mix(base,clamp(c,0.,1.),cov*uOpacity),1.);}';
 
+const GL_GBLUR = '#version 300 es\nprecision highp float;\n' +
+  'uniform sampler2D uTex;uniform vec2 uStep;uniform float uPre;\n' +
+  'in vec2 uv;out vec4 o;\n' +
+  'void main(){vec4 acc=vec4(0.);float ws=0.;\n' +
+  'for(int i=-8;i<=8;i++){float f=float(i)/8.;float w=exp(-f*f*3.0);vec4 t=texture(uTex,uv+uStep*f);if(uPre>.5)t.rgb*=t.a;acc+=t*w;ws+=w;}\n' +
+  'o=acc/ws;}';
+
+const GL_GFIN = '#version 300 es\nprecision highp float;\n' +
+  'uniform sampler2D uBase;uniform sampler2D uG;\n' +
+  'in vec2 uv;out vec4 o;\n' +
+  'void main(){vec3 base=texture(uBase,uv).rgb;vec4 g=texture(uG,uv);\n' +
+  'float cov=smoothstep(.40,.44,g.a);vec3 col=g.rgb/max(g.a,1e-4);\n' +
+  'o=vec4(mix(base,clamp(col,0.,1.),cov),1.);}';
+
 class Glass {
   constructor(W, H) {
     this.W = W; this.H = H; this.ok = false;
@@ -923,7 +945,7 @@ class Glass {
   }
   init() {
     const gl = this.gl;
-    this.pBlur = this.prog(GL_BLUR); this.pFin = this.prog(GL_FINAL);
+    this.pBlur = this.prog(GL_BLUR); this.pFin = this.prog(GL_FINAL); this.pGb = this.prog(GL_GBLUR); this.pGf = this.prog(GL_GFIN);
     this.half = !!gl.getExtension('EXT_color_buffer_float');
     this.hw = Math.max(2, Math.ceil(this.W / 2)); this.hh = Math.max(2, Math.ceil(this.H / 2));
     this.rtA = this.rt(); this.rtS = this.rt(); this.rtH = this.rt();
@@ -931,7 +953,7 @@ class Glass {
       this.half = false; this.rtA = this.rt(); this.rtS = this.rt(); this.rtH = this.rt();
     }
     if (!(this.rtA.ok && this.rtS.ok && this.rtH.ok)) throw new Error('fbo');
-    this.tBase = this.tex(); this.tMask = this.tex();
+    this.tBase = this.tex(); this.tMask = this.tex(); this.tCol = this.tex();
   }
   blur(srcTex, dst, sx, sy, ch, thr) {
     const gl = this.gl, p = this.pBlur;
@@ -980,6 +1002,42 @@ class Glass {
     gl.uniform1f(this.U(p, 'uBevel'), rb);
     gl.uniform3f(this.U(p, 'uTintCol'), P.tintCol[0], P.tintCol[1], P.tintCol[2]);
     gl.uniform2f(this.U(p, 'uLight'), Math.cos(P.light), -Math.sin(P.light));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    dctx.save();
+    dctx.setTransform(1, 0, 0, 1, 0, 0); dctx.globalAlpha = 1; dctx.globalCompositeOperation = 'copy';
+    dctx.drawImage(this.cv, 0, 0);
+    dctx.restore();
+  }
+  gblur(srcTex, dst, sx, sy, pre) {
+    const gl = this.gl, p = this.pGb;
+    gl.useProgram(p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
+    gl.viewport(0, 0, this.hw, this.hh);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.uniform1i(this.U(p, 'uTex'), 0);
+    gl.uniform2f(this.U(p, 'uStep'), sx, sy);
+    gl.uniform1f(this.U(p, 'uPre'), pre);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  /* metaballs sem vidro: funde as cores das camadas como gotas */
+  goo(baseCv, colCv, radius, dctx) {
+    const gl = this.gl, W = this.W, H = this.H;
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.tBase);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, baseCv);
+    gl.bindTexture(gl.TEXTURE_2D, this.tCol);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, colCv);
+    const rm = Math.max(2, radius);
+    this.gblur(this.tCol, this.rtA, rm / W, 0, 1);
+    this.gblur(this.rtA.tex, this.rtS, 0, rm / H, 0);
+    const p = this.pGf;
+    gl.useProgram(p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tBase); gl.uniform1i(this.U(p, 'uBase'), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.rtS.tex); gl.uniform1i(this.U(p, 'uG'), 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     dctx.save();
     dctx.setTransform(1, 0, 0, 1, 0, 0); dctx.globalAlpha = 1; dctx.globalCompositeOperation = 'copy';
@@ -1612,15 +1670,14 @@ function addMetaballs(withBackdrop) {
     P.layers.push(bg, c1, c2, tx); loadFont('Poppins');
   }
   const specs = [
-    { n: 'Bolha A', s: .5, k: [[.5, .42], [.46, .5], [.56, .46], [.5, .42]] },
-    { n: 'Bolha B', s: .4, k: [[.25, .62], [.48, .52], [.74, .6], [.25, .62]] },
-    { n: 'Bolha C', s: .32, k: [[.78, .3], [.58, .46], [.3, .36], [.78, .3]] }
+    { n: 'Bolha A', s: .5, x: .5, y: .45, c: '#ffffff' },
+    { n: 'Bolha B', s: .4, x: .34, y: .58, c: '#fde68a' },
+    { n: 'Bolha C', s: .32, x: .62, y: .3, c: '#a5f3fc' }
   ];
   let last = null;
   specs.forEach(sp => {
-    const L = newLayer('shape', { name: sp.n, props: { shape: 'ellipse', fill: '#ffffff' }, p: { w: u * sp.s, h: u * sp.s, x: P.w * sp.k[0][0], y: P.h * sp.k[0][1] } });
-    L.glass = makeGlass('Apple'); L.glass.metaOn = true; L.glass.p.bevel = 46; L.glass.p.meta = 62;
-    sp.k.forEach((q, i) => { const t = d * i / (sp.k.length - 1); upsertKF(L, 'x', t, P.w * q[0], 'inout'); upsertKF(L, 'y', t, P.h * q[1], 'inout'); });
+    const L = newLayer('shape', { name: sp.n, props: { shape: 'ellipse', fill: sp.c }, p: { w: u * sp.s, h: u * sp.s, x: P.w * sp.x, y: P.h * sp.y } });
+    L.glass = makeGlass('Apple'); L.glass.on = false; L.glass.metaOn = true; L.glass.p.bevel = 46; L.glass.p.meta = 62;
     P.layers.push(L); last = L;
   });
   S.sel = last.id;
@@ -1897,12 +1954,12 @@ function panelGlass(el, L) {
   ['refr', 'blur', 'ab', 'bevel', 'spec', 'tint', 'shadow', 'light'].forEach(k => { const d = GLASS_DEFS[k]; el.appendChild(rowEl(L, 'g:' + k, d.l, d.min, d.max, 1)); });
   el.appendChild(colorRow('Cor do tom', () => g.tintCol || '#ffffff', v => { g.tintCol = v; }));
   el.appendChild(grp('Metaballs'));
-  const sw = switchRow('Fundir camadas de vidro', () => g.metaOn, v => { g.metaOn = v; buildPanel(); buildTimeline(); requestRender(); markDirty(); });
+  const sw = switchRow('Metaballs (fundir camadas)', () => g.metaOn, v => { g.metaOn = v; buildPanel(); buildTimeline(); requestRender(); markDirty(); });
   el.appendChild(sw);
   const mr = rowEl(L, 'g:meta', GLASS_DEFS.meta.l, 0, 100, 1);
   if (!g.metaOn) mr.classList.add('off');
   el.appendChild(mr);
-  el.appendChild(h('p', 'hint', g.metaOn ? 'Camadas de vidro com metaballs ligado se juntam como gotas de líquido quando ficam perto. Os ajustes de vidro valem para a camada mais alta do grupo. Anime a posição para ver a fusão.' : 'Ligue para que esta camada se funda com outras camadas de vidro que também tenham metaballs ligado. Com a intensidade em 0 o efeito fica desativado.'));
+  el.appendChild(h('p', 'hint', g.metaOn ? 'As camadas com metaballs ligado se juntam como gotas quando ficam perto, com ou sem o vidro líquido. Se o vidro estiver ligado, os ajustes dele valem para a camada mais alta do grupo. Mova as camadas para ver a fusão, ou anime a posição.' : 'Ligue para que esta camada se funda com as outras que também tenham metaballs ligado. Com a intensidade em 0 o efeito fica desativado.'));
   const rm = h('button', 'btn sm danger', ic('trash') + 'Remover vidro da camada');
   rm.addEventListener('click', () => { checkpoint(); L.glass = null; for (const k in L.kf) if (k.indexOf('g:') === 0) delete L.kf[k]; buildPanel(); buildTimeline(); requestRender(); markDirty(); });
   el.appendChild(rm);
@@ -2105,7 +2162,7 @@ UI.init = function () {
 };
 
 /* ===================== configurações, reportar e desenvolvedor ===================== */
-const VERSION = '1.4';
+const VERSION = '1.5';
 const IN_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
 const DEV_SALT = '74c6cce382cb83fcc0fc67cd0aa103dc', DEV_HASH = 'f992f5143b5066aea474877819bff7e6cfd5d217156a2cb444e98870c78eaaa3', DEV_ITER = 300000;
 const DEV_NAME = 'Nemo inc.';
